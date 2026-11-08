@@ -157,6 +157,8 @@ class MultiFedAvgClient:
                     float(self.fc_ME[me]),
                     float(self.il_ME[me]),
                 )
+
+                self.efficiency = True if len(self.model) >=10 else False
         except Exception as e:
             print("__init__ client error")
             print("""Error on line {} {} {}""".format(sys.exc_info()[-1].tb_lineno, type(e).__name__, e))
@@ -715,7 +717,8 @@ class MultiFedAvgClient:
                 t,
                 self.args.dataset[me],
                 self.n_classes[me],
-                self.concept_drift_window_train[me]
+                self.concept_drift_window_train[me],
+                self.efficiency
             )
             results["me"] = me
             results["client_id"] = self.client_id
@@ -740,7 +743,7 @@ class MultiFedAvgClient:
             self.update_local_test_data(t, me)
             set_weights(self.model[me], global_model)
             loss, metrics = test(self.model[me], self.valloader[me], self.device, self.client_id, t,
-                                 self.args.dataset[me], self.n_classes[me])
+                                 self.args.dataset[me], self.n_classes[me], self.efficiency)
             metrics["Model size"] = self.models_size[me]
             metrics["Dataset size"] = len(self.valloader[me].dataset)
             metrics["me"] = me

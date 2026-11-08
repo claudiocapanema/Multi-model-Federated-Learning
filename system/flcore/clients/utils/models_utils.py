@@ -617,7 +617,8 @@ def train(
     dataset_name,
     n_classes,
     global_params=None,
-    mu=0.0
+    mu=0.0,
+    efficiency=False
 ):
     try:
         """Train the utils on the training set."""
@@ -631,12 +632,11 @@ def train(
             y_true = []
             y_prob = []
             for batch in trainloader:
-                # logger.info("""dentro {} labels {}""".format(images, labels))
-                x = batch[key]
-                labels = batch["label"]
+                x = batch[key].to(device, non_blocking=True)
+                labels = batch["label"].to(device, non_blocking=True)
                 # logger.info("""tamanho images {} tamanho labels {}""".format(images.shape, labels.shape))
-                x = x.to(device)
-                labels = labels.to(device)
+                # x = x.to(device)
+                # labels = labels.to(device)
 
                 optimizer.zero_grad()
                 outputs = model(x)
@@ -681,6 +681,12 @@ def train(
 
         train_metrics = {"Train accuracy": accuracy, "Train balanced accuracy": balanced_accuracy, "Train loss": loss, "Train round (t)": t}
         # print(train_metrics)
+
+        if efficiency:
+            model.to("cpu")
+
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
 
         val_loss, test_metrics = test(model, valloader, device, client_id, t, dataset_name, n_classes)
         results = {
@@ -772,7 +778,7 @@ def train_fedkd(model, trainloader, valloader, epochs, learning_rate, device, cl
         print('Error on line {} {} {}'.format(sys.exc_info()[-1].tb_lineno, type(e).__name__, e))
 
 
-def test(model, testloader, device, client_id, t, dataset_name, n_classes):
+def test(model, testloader, device, client_id, t, dataset_name, n_classes, efficiency=False):
     try:
         """Validate the utils on the test set."""
         g = torch.Generator()
@@ -787,10 +793,10 @@ def test(model, testloader, device, client_id, t, dataset_name, n_classes):
         key = DATASET_INPUT_MAP[dataset_name]
         with torch.no_grad():
             for batch in testloader:
-                x = batch[key]
-                labels = batch["label"]
-                x = x.to(device)
-                labels = labels.to(device)
+                x = batch[key].to(device, non_blocking=True)
+                labels = batch["label"].to(device, non_blocking=True)
+                # x = x.to(device)
+                # labels = labels.to(device)
                 y_true.append(label_binarize(labels.detach().cpu().numpy(), classes=np.arange(n_classes)))
                 outputs = model(x)
                 y_prob.append(outputs.detach().cpu().numpy())
@@ -805,6 +811,8 @@ def test(model, testloader, device, client_id, t, dataset_name, n_classes):
         y_prob = y_prob.argmax(axis=1)
         y_true = y_true.argmax(axis=1)
         balanced_accuracy = float(metrics.balanced_accuracy_score(y_true, y_prob))
+        if efficiency:
+            model.to("cpu")
 
         test_metrics = {"Accuracy": accuracy, "Balanced accuracy": balanced_accuracy, "Loss": loss, "Round (t)": t}
         # logger.info("""metricas cliente {} valores {}""".format(client_id, test_metrics))
@@ -895,6 +903,7 @@ def test_fedpredict(model, testloader, device, client_id, t, dataset_name, n_cla
         y_prob = y_prob.argmax(axis=1)
         y_true = y_true.argmax(axis=1)
         balanced_accuracy = float(metrics.balanced_accuracy_score(y_true, y_prob))
+        model.to("cpu")
 
         test_metrics = {"Accuracy": accuracy, "Balanced accuracy": balanced_accuracy, "Loss": loss, "Round (t)": t}
         # logger.info("""metricas cliente {} valores {}""".format(client_id, test_metrics))
