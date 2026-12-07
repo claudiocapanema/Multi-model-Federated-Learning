@@ -70,6 +70,36 @@ class MultiFedAvgMDH(MultiFedAvg):
         # in the same round.
         self.q_max = max(1, int(getattr(args, "q_max", 1)))
 
+        # Decay regime state: q_max is only updated after every
+        # heterogeneous model has been trained under the current regime.
+        self._decay_regime_q_max = None
+        self._decay_covered_models = set()
+        self._decay_rotation_cursor = 0
+
+        # Add MDH scheduling information to the train/test result CSVs.
+        mdh_metrics = [
+            "# training models",
+            "training intensity",
+            "training frequency",
+            "training models",
+        ]
+        for metric in mdh_metrics:
+            if metric not in self.test_metrics_names:
+                self.test_metrics_names.append(metric)
+            if metric not in self.train_metrics_names:
+                self.train_metrics_names.append(metric)
+
+        for metric_dict in (
+            self.results_train_metrics,
+            self.results_train_metrics_w,
+            self.results_test_metrics,
+            self.results_test_metrics_w,
+            self.clients_results_test_metrics,
+        ):
+            for me in range(self.ME):
+                for metric in mdh_metrics:
+                    metric_dict[me].setdefault(metric, [])
+
         self.alternated_model_index = None
 
         self.clients_non_iid_degree()
@@ -140,7 +170,14 @@ class MultiFedAvgMDH(MultiFedAvg):
             #   - MDH alternation has not started yet
             #   - no heterogeneous models exist
             # ---------------------------------------------------------
-            if t < 50 or len(heterogeneous_models) == 0:
+            t_change = 1
+            if "30" in self.strategy_name:
+                t_change = 30
+            elif "50" in self.strategy_name:
+                t_change = 50
+            elif "70" in self.strategy_name:
+                t_change = 70
+            if t < t_change or len(heterogeneous_models) == 0:
                 sc = np.array_split(
                     selected_clients,
                     self.ME
@@ -156,6 +193,20 @@ class MultiFedAvgMDH(MultiFedAvg):
                     for client_group in sc
                 )
 
+                self._set_training_round_metadata(
+                    sc=sc,
+                    q_max=self._get_current_q_max(t),
+                    me_heterogeneous=len(heterogeneous_models),
+                )
+
+                print(
+                    f"[Round {t}] "
+                    f"# training models={self.round_training_model_count}, "
+                    f"training models={self.round_training_model_ids}, "
+                    f"training intensity={self.round_training_intensity}, "
+                    f"training frequency={self.round_training_frequency}"
+                )
+
                 return sc
 
             # ---------------------------------------------------------
@@ -164,32 +215,55 @@ class MultiFedAvgMDH(MultiFedAvg):
             # ---------------------------------------------------------
             h = len(heterogeneous_models)
 
-            q = min(h, self.q_max)
+            scheduled_q_max = self._get_current_q_max(t)
+
+            if self.strategy_name == "MultiFedAvg-MDH-Decay":
+                # Preserve full model coverage when changing q_max.
+                # Exception: once the schedule reaches q_max=1, apply it
+                # immediately so the decay guarantee is not postponed by
+                # the coverage cycle of the previous regime.
+                if scheduled_q_max == 1:
+                    self._decay_regime_q_max = 1
+                    self._decay_covered_models.clear()
+                elif (
+                        self._decay_regime_q_max is None
+                        or len(self._decay_covered_models) >= h
+                ):
+                    self._decay_regime_q_max = scheduled_q_max
+                    self._decay_covered_models.clear()
+
+                current_q_max = self._decay_regime_q_max
+            else:
+                current_q_max = scheduled_q_max
+
+            q = min(h, current_q_max)
 
             # ---------------------------------------------------------
-            # 5. Determine which heterogeneous models are active
-            #
-            # The active set rotates deterministically.
-            #
-            # Example:
-            #
-            # h = 10, q = 3
-            #
-            # Round 50 -> [0, 1, 2]
-            # Round 51 -> [3, 4, 5]
-            # Round 52 -> [6, 7, 8]
-            # Round 53 -> [9, 0, 1]
-            # ...
+            # 5. Determine which heterogeneous models are active.
+            # For Decay, use a persistent cursor so a q_max regime is
+            # completed before switching to the next scheduled value.
             # ---------------------------------------------------------
-            start_position = ((t - 50) * q) % h
+            if self.strategy_name == "MultiFedAvg-MDH-Decay":
+                start_position = self._decay_rotation_cursor % h
+            else:
+                rotation_start_round = (
+                    50 if "50" in self.strategy_name else 1
+                )
+                start_position = ((t - rotation_start_round) * q) % h
 
             active_heterogeneous_models = []
-
             for offset in range(q):
                 position = (start_position + offset) % h
-                active_heterogeneous_models.append(
-                    heterogeneous_models[position]
+                model_id = heterogeneous_models[position]
+                active_heterogeneous_models.append(model_id)
+
+            if self.strategy_name == "MultiFedAvg-MDH-Decay":
+                self._decay_covered_models.update(
+                    active_heterogeneous_models
                 )
+                self._decay_rotation_cursor = (
+                                                      start_position + q
+                                              ) % h
 
             # ---------------------------------------------------------
             # 6. Preserve the total number of selected clients
@@ -367,14 +441,24 @@ class MultiFedAvgMDH(MultiFedAvg):
                 )
 
             # ---------------------------------------------------------
-            # 12. Logging
+            # 12. Logging and CSV metadata
             # ---------------------------------------------------------
+            self._set_training_round_metadata(
+                sc=sc,
+                q_max=current_q_max,
+                me_heterogeneous=h,
+            )
+
             print(
                 f"[Round {t}] "
                 f"heterogeneous={heterogeneous_models}, "
-                f"active={active_heterogeneous_models}, "
-                f"Q_MAX={self.q_max}, "
-                f"training_intensity={training_intensity}"
+                f"active_heterogeneous={active_heterogeneous_models}, "
+                f"q_max_scheduled={scheduled_q_max}, "
+                f"q_max_effective={current_q_max}, "
+                f"# training models={self.round_training_model_count}, "
+                f"training models={self.round_training_model_ids}, "
+                f"training intensity={self.round_training_intensity}, "
+                f"training frequency={self.round_training_frequency}"
             )
 
             return sc
@@ -392,6 +476,77 @@ class MultiFedAvgMDH(MultiFedAvg):
             )
 
             raise
+
+    def _set_training_round_metadata(self, sc, q_max, me_heterogeneous=None):
+        """Store scheduling metadata for the current communication round."""
+        active_models = [
+            me for me, clients in enumerate(sc)
+            if len(clients) > 0
+        ]
+
+        # Per-model intensity is the number of clients assigned to that model.
+        self.round_training_intensity = [
+            len(clients) for clients in sc
+        ]
+        self.round_training_model_ids = active_models
+        self.round_training_model_count = len(active_models)
+
+        # Requested definition: q_max / ME.
+        self.round_training_frequency = float(q_max) / float(max(1, self.ME))
+
+    def add_metrics(self, server_round, metrics_aggregated, me):
+        """Attach MDH scheduling metadata to each model's CSV row."""
+        try:
+            metrics_aggregated[me]["# training models"] = (
+                self.round_training_model_count
+            )
+            metrics_aggregated[me]["training intensity"] = (
+                self.round_training_intensity[me]
+            )
+            metrics_aggregated[me]["training frequency"] = (
+                self.round_training_frequency
+            )
+            metrics_aggregated[me]["training models"] = str(
+                self.round_training_model_ids
+            )
+
+            super().add_metrics(server_round, metrics_aggregated, me)
+
+        except Exception as e:
+            print("MultiFedAvgMDH.add_metrics error")
+            print(
+                "Error on line {} {} {}".format(
+                    sys.exc_info()[-1].tb_lineno,
+                    type(e).__name__,
+                    e,
+                )
+            )
+            raise
+
+    def _get_current_q_max(self, t):
+        """
+        Linear schedule for MultiFedAvg-MDH-Decay.
+
+        Starts with all heterogeneous models active and reaches q_max=1
+        halfway through the configured training horizon. It remains 1
+        for the rest of training.
+        """
+        if self.strategy_name != "MultiFedAvg-MDH-Decay":
+            return self.q_max
+
+        if self.ME <= 1:
+            return 1
+
+        total_rounds = max(1, int(self.number_of_rounds))
+        decay_horizon = max(1.0, 0.5 * total_rounds)
+
+        # t is zero-based in select_clients; clamp it to the decay horizon.
+        current_round = min(max(float(t), 0.0), decay_horizon)
+
+        progress = current_round / decay_horizon
+        scheduled_q_max = self.ME - (self.ME - 1) * progress
+
+        return max(1, min(self.ME, int(math.ceil(scheduled_q_max))))
 
     def clients_non_iid_degree(self):
 
