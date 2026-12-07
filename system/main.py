@@ -197,7 +197,7 @@ def run(args):
 
             server = MultiFedAvg
 
-        elif args.strategy == "MultiFedAvg-MDH":
+        elif args.strategy in ["MultiFedAvg-MDH", "MultiFedAvg-MDH-30", "MultiFedAvg-MDH-50", "MultiFedAvg-MDH-70", "MultiFedAvg-MDH-Decay"]:
 
             server = MultiFedAvgMDH
 
@@ -461,6 +461,20 @@ if __name__ == "__main__":
                 args.strategy
                 + "_qmax_"
                 + str(args.q_max)
+        )
+
+    elif args.strategy in ["MultiFedAvg-MDH-30", "MultiFedAvg-MDH-50", "MultiFedAvg-MDH-70"]:
+
+        log_name = (
+                args.strategy
+                + "_qmax_"
+                + str(args.q_max)
+        )
+
+    elif args.strategy == "MultiFedAvg-MDH-Decay":
+
+        log_name = (
+                args.strategy
         )
 
     else:
